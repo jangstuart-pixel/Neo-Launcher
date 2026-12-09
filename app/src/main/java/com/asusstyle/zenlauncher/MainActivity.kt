@@ -1,5 +1,6 @@
 package com.asusstyle.zenlauncher
 
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -20,9 +21,12 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -43,11 +47,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootFrame: FrameLayout
     private lateinit var homeView: LinearLayout
     private lateinit var drawerView: LinearLayout
-    private lateinit var prefView: ScrollView
+    private lateinit var subPageView: ScrollView
 
     private lateinit var appRecycler: RecyclerView
     private lateinit var widgetListView: ListView
     private lateinit var searchBar: EditText
+    private lateinit var webSearchBtn: TextView
+    private lateinit var btnSearchTop: TextView
     private lateinit var tabApps: TextView
     private lateinit var tabWidgets: TextView
     private lateinit var dockContainer: LinearLayout
@@ -55,14 +61,61 @@ class MainActivity : AppCompatActivity() {
     private var allApps: List<AppItem> = emptyList()
     private var displayedApps: List<AppItem> = emptyList()
 
+    // Pengaturan Layar Utama & Laci
+    private var layoutMode = "Mode Dua Lapisan"
+    private var homeCols = 4
+    private var homeRows = 5
     private var gridCols = 5
     private var gridRows = 5
+    private var infiniteDrawerScroll = true
+    private var statusBarAlpha = 0
+    private var drawerBgAlpha = 120
+    private var homeSwipeDownAction = "Buka panel notifikasi"
+    private var lockHomeScreen = false
+    private var autoSmartFolder = false
+    private var newAppHint = true
+    private var scrollableWallpaper = false
+    private var scrollMode = "Pengguliran tanpa batas"
+    private var blurEffect = true
+    private var scrollEffect = "Standar"
+
+    // Pengaturan Folder / Ikon
+    private var folderStyle = "Layar penuh"
+    private var folderAnim = "Cepat"
+    private var folderTheme = "Kotak (2x2)"
+    private var fontFamilyName = "Default sistem"
+    private var fontScale = 0.85f
+    private var iconLabelColorName = "Sesuaikan warna teks ikon."
+    private var iconScale = 1.0f
+    private var iconFrameEnabled = true
+
+    // Pengaturan Jumlah Lencana Belum Dibaca
+    private var badgesEnabled = true
+    private var allowedBadgePackages = mutableSetOf<String>()
+
+    // Pengaturan Pencarian
+    private var quickSearchSwipeDown = false
+    private var showDrawerSearchButton = true
+    private var searchEngine = "Yahoo!"
+    private var trendingSearch = true
+    private var searchRegion = "Gunakan kawasan sistem"
+    private var frequentApps = true
+    private var frequentContacts = true
+    private var searchResultApps = true
+    private var searchResultSuggestions = true
+    private var searchResultContacts = true
+
+    // Status Laci
     private var sortDescending = false
     private var smartGroupMode = false
     private var uninstallMode = false
     private var editMode = false
-    private var badgesEnabled = true
-    private var iconScale = 1.0f
+
+    private enum class ScreenState {
+        HOME, DRAWER, PREFERENCES, PREF_HOME, PREF_FOLDER_ICON, PREF_BADGES, PREF_SEARCH
+    }
+
+    private var currentScreen = ScreenState.HOME
 
     private val gridOptions = listOf(
         "3 x 3" to (3 to 3),
@@ -76,7 +129,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs = getSharedPreferences("zen_launcher_prefs", Context.MODE_PRIVATE)
+        prefs = getSharedPreferences("zen_launcher_prefs_v2", Context.MODE_PRIVATE)
         loadSettings()
 
         rootFrame = FrameLayout(this).apply {
@@ -88,11 +141,17 @@ class MainActivity : AppCompatActivity() {
 
         homeView = buildHomeScreen()
         drawerView = buildAppDrawer()
-        prefView = buildPreferencesScreen()
+        subPageView = ScrollView(this).apply {
+            setBackgroundColor(Color.WHITE)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
 
         rootFrame.addView(homeView)
         rootFrame.addView(drawerView)
-        rootFrame.addView(prefView)
+        rootFrame.addView(subPageView)
 
         showScreen(ScreenState.HOME)
         setContentView(rootFrame)
@@ -106,9 +165,13 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                when {
-                    prefView.visibility == View.VISIBLE -> showScreen(ScreenState.DRAWER)
-                    drawerView.visibility == View.VISIBLE -> {
+                when (currentScreen) {
+                    ScreenState.PREF_HOME,
+                    ScreenState.PREF_FOLDER_ICON,
+                    ScreenState.PREF_BADGES,
+                    ScreenState.PREF_SEARCH -> showScreen(ScreenState.PREFERENCES)
+                    ScreenState.PREFERENCES -> showScreen(ScreenState.DRAWER)
+                    ScreenState.DRAWER -> {
                         if (uninstallMode || editMode) {
                             uninstallMode = false
                             editMode = false
@@ -117,7 +180,7 @@ class MainActivity : AppCompatActivity() {
                             showScreen(ScreenState.HOME)
                         }
                     }
-                    else -> { /* Tetap di layar beranda */ }
+                    ScreenState.HOME -> { /* Tetap di layar beranda */ }
                 }
             }
         })
@@ -131,61 +194,175 @@ class MainActivity : AppCompatActivity() {
         refreshDock()
     }
 
-    private enum class ScreenState { HOME, DRAWER, PREFERENCES }
-
     private fun showScreen(state: ScreenState) {
+        currentScreen = state
         homeView.visibility = if (state == ScreenState.HOME) View.VISIBLE else View.GONE
         drawerView.visibility = if (state == ScreenState.DRAWER) View.VISIBLE else View.GONE
-        prefView.visibility = if (state == ScreenState.PREFERENCES) View.VISIBLE else View.GONE
-        if (state == ScreenState.PREFERENCES) {
-            rootFrame.removeView(prefView)
-            prefView = buildPreferencesScreen()
-            rootFrame.addView(prefView)
+
+        if (state == ScreenState.DRAWER) {
+            drawerView.setBackgroundColor(Color.argb(drawerBgAlpha, 0, 0, 0))
+            btnSearchTop.visibility = if (showDrawerSearchButton) View.VISIBLE else View.GONE
+        }
+
+        if (state in listOf(
+                ScreenState.PREFERENCES,
+                ScreenState.PREF_HOME,
+                ScreenState.PREF_FOLDER_ICON,
+                ScreenState.PREF_BADGES,
+                ScreenState.PREF_SEARCH
+            )
+        ) {
+            subPageView.visibility = View.VISIBLE
+            subPageView.removeAllViews()
+            subPageView.scrollTo(0, 0)
+            val content = when (state) {
+                ScreenState.PREFERENCES -> buildPreferencesMainContent()
+                ScreenState.PREF_HOME -> buildPrefHomeContent()
+                ScreenState.PREF_FOLDER_ICON -> buildPrefFolderIconContent()
+                ScreenState.PREF_BADGES -> buildPrefBadgesContent()
+                ScreenState.PREF_SEARCH -> buildPrefSearchContent()
+                else -> buildPreferencesMainContent()
+            }
+            subPageView.addView(content)
+        } else {
+            subPageView.visibility = View.GONE
         }
     }
 
     private fun loadSettings() {
+        layoutMode = prefs.getString("layout_mode", "Mode Dua Lapisan") ?: "Mode Dua Lapisan"
+        homeCols = prefs.getInt("home_cols", 4)
+        homeRows = prefs.getInt("home_rows", 5)
         gridCols = prefs.getInt("grid_cols", 5)
         gridRows = prefs.getInt("grid_rows", 5)
+        infiniteDrawerScroll = prefs.getBoolean("infinite_drawer_scroll", true)
+        statusBarAlpha = prefs.getInt("status_bar_alpha", 0)
+        drawerBgAlpha = prefs.getInt("drawer_bg_alpha", 120)
+        homeSwipeDownAction = prefs.getString("home_swipe_down", "Buka panel notifikasi") ?: "Buka panel notifikasi"
+        lockHomeScreen = prefs.getBoolean("lock_home", false)
+        autoSmartFolder = prefs.getBoolean("auto_smart_folder", false)
+        newAppHint = prefs.getBoolean("new_app_hint", true)
+        scrollableWallpaper = prefs.getBoolean("scrollable_wallpaper", false)
+        scrollMode = prefs.getString("scroll_mode", "Pengguliran tanpa batas") ?: "Pengguliran tanpa batas"
+        blurEffect = prefs.getBoolean("blur_effect", true)
+        scrollEffect = prefs.getString("scroll_effect", "Standar") ?: "Standar"
+
+        folderStyle = prefs.getString("folder_style", "Layar penuh") ?: "Layar penuh"
+        folderAnim = prefs.getString("folder_anim", "Cepat") ?: "Cepat"
+        folderTheme = prefs.getString("folder_theme", "Kotak (2x2)") ?: "Kotak (2x2)"
+        fontFamilyName = prefs.getString("font_family", "Default sistem") ?: "Default sistem"
+        fontScale = prefs.getFloat("font_scale", 0.85f)
+        iconLabelColorName = prefs.getString("icon_label_color", "Sesuaikan warna teks ikon.") ?: "Sesuaikan warna teks ikon."
+        iconScale = prefs.getFloat("icon_scale", 1.0f)
+        iconFrameEnabled = prefs.getBoolean("icon_frame_enabled", true)
+
+        badgesEnabled = prefs.getBoolean("badges_enabled", true)
+        val savedBadges = prefs.getStringSet("allowed_badge_pkgs", null)
+        if (savedBadges != null) {
+            allowedBadgePackages = savedBadges.toMutableSet()
+        }
+
+        quickSearchSwipeDown = prefs.getBoolean("quick_search_swipe", false)
+        showDrawerSearchButton = prefs.getBoolean("show_drawer_search_btn", true)
+        searchEngine = prefs.getString("search_engine", "Yahoo!") ?: "Yahoo!"
+        trendingSearch = prefs.getBoolean("trending_search", true)
+        searchRegion = prefs.getString("search_region", "Gunakan kawasan sistem") ?: "Gunakan kawasan sistem"
+        frequentApps = prefs.getBoolean("frequent_apps", true)
+        frequentContacts = prefs.getBoolean("frequent_contacts", true)
+        searchResultApps = prefs.getBoolean("search_res_apps", true)
+        searchResultSuggestions = prefs.getBoolean("search_res_suggestions", true)
+        searchResultContacts = prefs.getBoolean("search_res_contacts", true)
+
         sortDescending = prefs.getBoolean("sort_desc", false)
         smartGroupMode = prefs.getBoolean("smart_group", false)
-        badgesEnabled = prefs.getBoolean("badges_enabled", true)
-        iconScale = prefs.getFloat("icon_scale", 1.0f)
+
+        window.statusBarColor = Color.argb(statusBarAlpha, 0, 0, 0)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    private fun resolveLabelColor(): Int {
+        return when (iconLabelColorName) {
+            "Hitam" -> Color.BLACK
+            "Biru ZenUI" -> Color.parseColor("#00A8E8")
+            "Kuning" -> Color.YELLOW
+            else -> Color.WHITE
+        }
+    }
+
+    private fun resolveTypeface(): Typeface {
+        return when (fontFamilyName) {
+            "Sans Serif" -> Typeface.SANS_SERIF
+            "Serif" -> Typeface.SERIF
+            "Monospace" -> Typeface.MONOSPACE
+            else -> Typeface.DEFAULT
+        }
+    }
+
+    private fun isBadgeAllowedForPackage(pkg: String): Boolean {
+        if (!badgesEnabled) return false
+        if (prefs.contains("allowed_badge_pkgs")) {
+            return allowedBadgePackages.contains(pkg)
+        }
+        val lower = pkg.lowercase()
+        return !(lower.contains("dialer") || lower.contains("telecom") || lower.contains("phone"))
+    }
+
     // =========================================================================
     // 1. LAYAR UTAMA (HOME SCREEN) + TOMBOL 6 TITIK TENGAH (:::)
     // =========================================================================
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildHomeScreen(): LinearLayout {
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                velocityX: Float,
+                velocityY: Float
+            ): Boolean {
+                if (e1 != null && (e2.y - e1.y) > dp(60) && velocityY > 250) {
+                    if (quickSearchSwipeDown || homeSwipeDownAction == "Cari Cepat") {
+                        showScreen(ScreenState.DRAWER)
+                        searchBar.visibility = View.VISIBLE
+                        searchBar.requestFocus()
+                    } else if (homeSwipeDownAction == "Buka panel notifikasi") {
+                        expandStatusBarNotifications()
+                    }
+                    return true
+                }
+                return false
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (!lockHomeScreen) {
+                    showScreen(ScreenState.PREFERENCES)
+                } else {
+                    Toast.makeText(this@MainActivity, "Layar Utama dikunci", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            setOnLongClickListener {
-                showScreen(ScreenState.PREFERENCES)
+            setOnTouchListener { _, event ->
+                gestureDetector.onTouchEvent(event)
                 true
             }
         }
 
-        // Area kosong atas untuk menampilkan wallpaper penuh
         val topSpace = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            setOnLongClickListener {
-                showScreen(ScreenState.PREFERENCES)
-                true
-            }
         }
         container.addView(topSpace)
 
-        // Indikator Halaman (Lingkaran Putih Kecil di atas Dock)
         val pageIndicator = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -199,7 +376,6 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(pageIndicator)
 
-        // Dock Bawah (5 Slot: Telepon, Message, [6 Titik Tengah], WhatsApp, Kamera)
         dockContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -213,6 +389,17 @@ class MainActivity : AppCompatActivity() {
         refreshDock()
 
         return container
+    }
+
+    @SuppressLint("WrongConstant")
+    private fun expandStatusBarNotifications() {
+        try {
+            val service = getSystemService("statusbar")
+            val statusBarManager = Class.forName("android.app.StatusBarManager")
+            val expand = statusBarManager.getMethod("expandNotificationsPanel")
+            expand.invoke(service)
+        } catch (_: Exception) {
+        }
     }
 
     private fun refreshDock() {
@@ -282,8 +469,22 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(54), dp(54))
         }
 
-        val iconView = ImageView(this).apply {
+        val iconHolder = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER)
+            if (iconFrameEnabled) {
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor(Color.argb(235, 250, 250, 250))
+                }
+            }
+        }
+
+        val iconView = ImageView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
@@ -300,9 +501,13 @@ class MainActivity : AppCompatActivity() {
             iconView.setImageResource(android.R.drawable.sym_def_app_icon)
         }
 
-        iconFrame.addView(iconView)
+        iconHolder.addView(iconView)
+        iconFrame.addView(iconHolder)
 
-        val badgeCount = if (badgesEnabled && pkgName != null) (BadgeNotificationService.badgeCounts[pkgName] ?: 0) else 0
+        val badgeCount = if (pkgName != null && isBadgeAllowedForPackage(pkgName)) {
+            BadgeNotificationService.badgeCounts[pkgName] ?: 0
+        } else 0
+
         if (badgeCount > 0) {
             val badgeTv = TextView(this).apply {
                 text = if (badgeCount > 999) "999+" else badgeCount.toString()
@@ -325,8 +530,9 @@ class MainActivity : AppCompatActivity() {
 
         val labelTv = TextView(this).apply {
             text = appLabel
-            setTextColor(Color.WHITE)
-            textSize = 11.5f
+            setTextColor(resolveLabelColor())
+            typeface = resolveTypeface()
+            textSize = 13.5f * fontScale
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
@@ -357,14 +563,13 @@ class MainActivity : AppCompatActivity() {
     private fun buildAppDrawer(): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            setBackgroundColor(Color.argb(drawerBgAlpha, 0, 0, 0))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        // Baris Atas: Tab APLIKASI | WIDGET + Ikon Cari + Ikon Grid + Menu Tiga Titik
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -393,15 +598,19 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         }
 
-        val btnSearch = TextView(this).apply {
+        btnSearchTop = TextView(this).apply {
             text = "🔍"
             textSize = 18f
             setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = if (showDrawerSearchButton) View.VISIBLE else View.GONE
             setOnClickListener {
-                searchBar.visibility = if (searchBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-                if (searchBar.visibility == View.VISIBLE) searchBar.requestFocus()
-                else {
+                val show = searchBar.visibility != View.VISIBLE
+                searchBar.visibility = if (show) View.VISIBLE else View.GONE
+                if (show) {
+                    searchBar.requestFocus()
+                } else {
                     searchBar.setText("")
+                    webSearchBtn.visibility = View.GONE
                     filterAndDisplayApps()
                 }
             }
@@ -436,28 +645,55 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(tabApps)
         topBar.addView(tabWidgets)
         topBar.addView(spacer)
-        topBar.addView(btnSearch)
+        topBar.addView(btnSearchTop)
         topBar.addView(btnSmartGroup)
         topBar.addView(btnMenu)
         container.addView(topBar)
 
-        // Bilah Pencarian
         searchBar = EditText(this).apply {
-            hint = "Cari aplikasi..."
+            hint = "Cari aplikasi atau web ($searchEngine)..."
             setHintTextColor(Color.LTGRAY)
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.argb(140, 30, 30, 30))
+            setBackgroundColor(Color.argb(160, 25, 25, 25))
             setPadding(dp(16), dp(10), dp(16), dp(10))
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            singleLine = true
             visibility = View.GONE
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                    launchWebSearch(text.toString())
+                    true
+                } else false
+            }
             addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) = filterAndDisplayApps()
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString()?.trim() ?: ""
+                    if (q.isNotEmpty() && searchResultSuggestions) {
+                        webSearchBtn.visibility = View.VISIBLE
+                        webSearchBtn.text = "Cari \"$q\" di $searchEngine"
+                    } else {
+                        webSearchBtn.visibility = View.GONE
+                    }
+                    filterAndDisplayApps()
+                }
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             })
         }
         container.addView(searchBar)
 
-        // Kisi Aplikasi
+        webSearchBtn = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#00A8E8"))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            textSize = 14f
+            visibility = View.GONE
+            setOnClickListener {
+                launchWebSearch(searchBar.text.toString())
+            }
+        }
+        container.addView(webSearchBtn)
+
         appRecycler = RecyclerView(this).apply {
             layoutManager = GridLayoutManager(this@MainActivity, gridCols)
             setPadding(dp(8), dp(6), dp(8), dp(8))
@@ -469,7 +705,6 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(appRecycler)
 
-        // Daftar Widget Sistem
         widgetListView = ListView(this).apply {
             visibility = View.GONE
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -481,7 +716,6 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(widgetListView)
 
-        // Indikator Halaman Bawah Laci
         val bottomDot = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -497,6 +731,22 @@ class MainActivity : AppCompatActivity() {
         container.addView(bottomDot)
 
         return container
+    }
+
+    private fun launchWebSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val history = prefs.getStringSet("search_history", emptySet())?.toMutableSet() ?: mutableSetOf()
+        history.add(clean)
+        prefs.edit().putStringSet("search_history", history).apply()
+
+        val encoded = Uri.encode(clean)
+        val url = if (searchEngine == "Google") {
+            "https://www.google.com/search?q=$encoded"
+        } else {
+            "https://search.yahoo.com/search?p=$encoded"
+        }
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
     private fun switchDrawerTab(isWidget: Boolean) {
@@ -539,7 +789,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Menu Popup Tiga Titik (Persis seperti Screenshot 3)
     private fun showDrawerOverflowMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
         val items = listOf(
@@ -559,7 +808,7 @@ class MainActivity : AppCompatActivity() {
 
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                0 -> { // Edit
+                0 -> {
                     editMode = !editMode
                     uninstallMode = false
                     Toast.makeText(
@@ -569,18 +818,14 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     filterAndDisplayApps()
                 }
-                1 -> { // Grup pintar
+                1 -> {
                     smartGroupMode = !smartGroupMode
                     prefs.edit().putBoolean("smart_group", smartGroupMode).apply()
                     filterAndDisplayApps()
                 }
-                2 -> { // Urut berdasarkan
-                    showSortDialog()
-                }
-                3 -> { // Sembunyikan aplikasi
-                    showHideAppsDialog()
-                }
-                4 -> { // Copot pemasangan
+                2 -> showSortDialog()
+                3 -> showHideAppsDialog()
+                4 -> {
                     uninstallMode = !uninstallMode
                     editMode = false
                     Toast.makeText(
@@ -590,45 +835,44 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                     filterAndDisplayApps()
                 }
-                5 -> { // Ukuran kisi
-                    showGridSizeDialog()
-                }
-                6 -> { // Play Store
+                5 -> showGridSizeDialog(isHomeGrid = false)
+                6 -> {
                     val intent = packageManager.getLaunchIntentForPackage("com.android.vending")
                     if (intent != null) startActivity(intent)
                     else Toast.makeText(this, "Play Store tidak terpasang", Toast.LENGTH_SHORT).show()
                 }
-                7 -> { // Preferensi
-                    showScreen(ScreenState.PREFERENCES)
-                }
-                8 -> { // PYSD
-                    showPysdDialog()
-                }
+                7 -> showScreen(ScreenState.PREFERENCES)
+                8 -> showPysdDialog()
             }
             true
         }
         popup.show()
     }
 
-    // Dialog Ukuran Kisi (Persis seperti Screenshot 2: 3x3 sampai 5x5)
-    private fun showGridSizeDialog() {
+    private fun showGridSizeDialog(isHomeGrid: Boolean, onUpdated: (() -> Unit)? = null) {
         val labels = gridOptions.map { it.first }.toTypedArray()
+        val targetCols = if (isHomeGrid) homeCols else gridCols
+        val targetRows = if (isHomeGrid) homeRows else gridRows
         val currentIdx = gridOptions.indexOfFirst {
-            it.second.first == gridCols && it.second.second == gridRows
-        }.coerceAtLeast(6)
+            it.second.first == targetCols && it.second.second == targetRows
+        }.coerceAtLeast(0)
 
         AlertDialog.Builder(this)
-            .setTitle("Ukuran kisi")
+            .setTitle(if (isHomeGrid) "Ukuran kisi" else "Ukuran kisi Semua layar aplikasi")
             .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
                 val selected = gridOptions[which].second
-                gridCols = selected.first
-                gridRows = selected.second
-                prefs.edit()
-                    .putInt("grid_cols", gridCols)
-                    .putInt("grid_rows", gridRows)
-                    .apply()
-                appRecycler.layoutManager = GridLayoutManager(this, gridCols)
-                filterAndDisplayApps()
+                if (isHomeGrid) {
+                    homeCols = selected.first
+                    homeRows = selected.second
+                    prefs.edit().putInt("home_cols", homeCols).putInt("home_rows", homeRows).apply()
+                } else {
+                    gridCols = selected.first
+                    gridRows = selected.second
+                    prefs.edit().putInt("grid_cols", gridCols).putInt("grid_rows", gridRows).apply()
+                    appRecycler.layoutManager = GridLayoutManager(this, gridCols)
+                    filterAndDisplayApps()
+                }
+                onUpdated?.invoke()
                 dialog.dismiss()
             }
             .show()
@@ -674,8 +918,9 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "Total Aplikasi Terpasang: $totalApps\n" +
                 "Aplikasi Disembunyikan: $hiddenCount\n" +
-                "Ukuran Kisi Aktif: $gridCols x $gridRows\n" +
-                "Mode Grup Pintar: ${if (smartGroupMode) "Aktif" else "Nonaktif"}"
+                "Ukuran Kisi Beranda: $homeCols x $homeRows\n" +
+                "Ukuran Kisi Semua Aplikasi: $gridCols x $gridRows\n" +
+                "Mesin Pencari Aktif: $searchEngine"
             )
             .setPositiveButton("Pengaturan Sistem") { _, _ ->
                 startActivity(Intent(Settings.ACTION_SETTINGS))
@@ -722,12 +967,12 @@ class MainActivity : AppCompatActivity() {
         val query = searchBar.text?.toString()?.trim()?.lowercase() ?: ""
 
         var filtered = allApps.filter { !hiddenSet.contains(it.packageName) }
-        if (query.isNotEmpty()) {
+        if (query.isNotEmpty() && searchResultApps) {
             filtered = filtered.filter { it.label.lowercase().contains(query) }
         }
 
         filtered = when {
-            smartGroupMode -> filtered.sortedWith(compareBy({ it.category }, { it.label.lowercase() }))
+            smartGroupMode || autoSmartFolder -> filtered.sortedWith(compareBy({ it.category }, { it.label.lowercase() }))
             sortDescending -> filtered.sortedByDescending { it.label.lowercase() }
             else -> filtered.sortedBy { it.label.lowercase() }
         }
@@ -758,8 +1003,22 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(iconSize + dp(8), iconSize + dp(6))
             }
 
-            val iv = ImageView(this@MainActivity).apply {
+            val iconHolder = FrameLayout(this@MainActivity).apply {
                 layoutParams = FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER)
+                if (iconFrameEnabled) {
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(13).toFloat()
+                        setColor(Color.argb(235, 250, 250, 250))
+                    }
+                }
+            }
+
+            val iv = ImageView(this@MainActivity).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }
 
@@ -779,12 +1038,14 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            frame.addView(iv)
+            iconHolder.addView(iv)
+            frame.addView(iconHolder)
             frame.addView(badge)
 
             val tv = TextView(this@MainActivity).apply {
-                setTextColor(Color.WHITE)
-                textSize = 11.5f
+                setTextColor(resolveLabelColor())
+                typeface = resolveTypeface()
+                textSize = 13.5f * fontScale
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 gravity = Gravity.CENTER
@@ -807,9 +1068,12 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: AppVH, position: Int) {
             val app = items[position]
             holder.iconImg.setImageDrawable(app.icon)
-            holder.nameTv.text = if (smartGroupMode) "${app.label}" else app.label
+            holder.nameTv.text = app.label
 
-            val count = if (badgesEnabled) (BadgeNotificationService.badgeCounts[app.packageName] ?: 0) else 0
+            val count = if (isBadgeAllowedForPackage(app.packageName)) {
+                BadgeNotificationService.badgeCounts[app.packageName] ?: 0
+            } else 0
+
             when {
                 uninstallMode -> {
                     holder.badgeTv.visibility = View.VISIBLE
@@ -850,17 +1114,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 3. HALAMAN PREFERENSI (PERSIS SEPERTI SCREENSHOT 1)
+    // 3. HALAMAN UTAMA PREFERENSI (PERSIS SCREENSHOT 1)
     // =========================================================================
-    private fun buildPreferencesScreen(): ScrollView {
-        val scroll = ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        }
-
+    private fun buildPreferencesMainContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(36), dp(20), dp(28))
@@ -874,69 +1130,35 @@ class MainActivity : AppCompatActivity() {
         }
         list.addView(header)
 
-        // 1. Atur sebagai beranda default (dengan Switch)
-        list.addView(createPrefRow("⌂", "Atur sebagai beranda default", hasSwitch = true, isChecked = isDefaultLauncher()) {
+        list.addView(createMainPrefRow("⌂", "Atur sebagai beranda default", hasSwitch = true, isChecked = isDefaultLauncher()) {
             startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
         })
 
-        // 2. Layar Utama
-        list.addView(createPrefRow("⌂", "Layar Utama") {
-            showGridSizeDialog()
+        list.addView(createMainPrefRow("⌂", "Layar Utama") {
+            showScreen(ScreenState.PREF_HOME)
         })
 
-        // 3. Folder / Ikon
-        list.addView(createPrefRow("★", "Folder / Ikon") {
-            val sizes = arrayOf("Kecil (85%)", "Normal (100%)", "Besar (115%)")
-            AlertDialog.Builder(this)
-                .setTitle("Ukuran Ikon")
-                .setItems(sizes) { _, which ->
-                    iconScale = when (which) {
-                        0 -> 0.85f
-                        2 -> 1.15f
-                        else -> 1.0f
-                    }
-                    prefs.edit().putFloat("icon_scale", iconScale).apply()
-                    filterAndDisplayApps()
-                }
-                .show()
+        list.addView(createMainPrefRow("★", "Folder / Ikon") {
+            showScreen(ScreenState.PREF_FOLDER_ICON)
         })
 
-        // 4. Jumlah lencana belum dibaca
-        list.addView(createPrefRow("1", "Jumlah lencana belum dibaca") {
-            AlertDialog.Builder(this)
-                .setTitle("Jumlah lencana belum dibaca")
-                .setMessage("Aktifkan izin Akses Notifikasi agar angka lencana merah (seperti 131 pada Pesan) tampil otomatis di ikon aplikasi.")
-                .setPositiveButton("Buka Izin Notifikasi") { _, _ ->
-                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                }
-                .setNeutralButton(if (badgesEnabled) "Matikan Lencana" else "Nyalakan Lencana") { _, _ ->
-                    badgesEnabled = !badgesEnabled
-                    prefs.edit().putBoolean("badges_enabled", badgesEnabled).apply()
-                    refreshDock()
-                    filterAndDisplayApps()
-                }
-                .show()
+        list.addView(createMainPrefRow("1", "Jumlah lencana belum dibaca") {
+            showScreen(ScreenState.PREF_BADGES)
         })
 
-        // 5. Pengaturan pencarian
-        list.addView(createPrefRow("🔍", "Pengaturan pencarian") {
-            showScreen(ScreenState.DRAWER)
-            searchBar.visibility = View.VISIBLE
-            searchBar.requestFocus()
+        list.addView(createMainPrefRow("🔍", "Pengaturan pencarian") {
+            showScreen(ScreenState.PREF_SEARCH)
         })
 
-        // 6. Tampilkan ZenUI saya
-        list.addView(createPrefRow("▣", "Tampilkan ZenUI saya") {
+        list.addView(createMainPrefRow("▣", "Tampilkan ZenUI saya") {
             showScreen(ScreenState.HOME)
         })
 
-        // 7. Periksa update
-        list.addView(createPrefRow("↻", "Periksa update") {
-            Toast.makeText(this, "Peluncur ZenUI v1.0 sudah versi terbaru", Toast.LENGTH_SHORT).show()
+        list.addView(createMainPrefRow("↻", "Periksa update") {
+            Toast.makeText(this, "Peluncur ZenUI v2.0 (Android 8–16) sudah versi terbaru", Toast.LENGTH_SHORT).show()
         })
 
-        // 8. Dukung kami
-        list.addView(createPrefRow("👍", "Dukung kami") {
+        list.addView(createMainPrefRow("👍", "Dukung kami") {
             AlertDialog.Builder(this)
                 .setTitle("Dukung kami")
                 .setMessage("Terima kasih telah menggunakan Peluncur ZenUI Kustom!")
@@ -944,33 +1166,469 @@ class MainActivity : AppCompatActivity() {
                 .show()
         })
 
-        // 9. Tanggapan dan Bantuan
-        list.addView(createPrefRow("💬", "Tanggapan dan Bantuan") {
+        list.addView(createMainPrefRow("💬", "Tanggapan dan Bantuan") {
             AlertDialog.Builder(this)
                 .setTitle("Tanggapan dan Bantuan")
                 .setMessage(
-                    "• Tekan titik 6 putih (:::) di tengah layar utama untuk membuka semua aplikasi.\n" +
-                    "• Tekan lama layar utama atau buka menu titik tiga (⋮) untuk masuk ke Preferensi.\n" +
-                    "• Gunakan menu Ukuran kisi untuk mengubah jumlah kolom ikon dari 3x3 hingga 5x5."
+                    "• Tekan tombol 6 titik putih (:::) di tengah bawah layar utama untuk masuk ke laci aplikasi.\n" +
+                    "• Usap ke bawah di layar utama untuk membuka panel notifikasi atau Cari Cepat.\n" +
+                    "• Masuk ke Preferensi untuk mengatur kisi, bingkai ikon, lencana belum dibaca, dan mesin pencari Yahoo!/Google."
                 )
                 .setPositiveButton("Mengerti", null)
                 .show()
         })
 
-        // 10. Tentang
-        list.addView(createPrefRow("i", "Tentang") {
+        list.addView(createMainPrefRow("i", "Tentang") {
             AlertDialog.Builder(this)
                 .setTitle("Tentang Peluncur ZenUI")
-                .setMessage("Peluncur gaya ASUS ZenUI\nVersi: 1.0-ZenUI\nDibangun otomatis via GitHub Actions")
+                .setMessage("Peluncur gaya ASUS ZenUI\nVersi: 2.0-ZenUI\nKompatibilitas: Android 8.0 (API 26) – Android 16 (API 36)")
                 .setPositiveButton("OK", null)
                 .show()
         })
 
-        scroll.addView(list)
-        return scroll
+        return list
     }
 
-    private fun createPrefRow(
+    // =========================================================================
+    // 4. SUB-HALAMAN: LAYAR UTAMA (PERSIS SCREENSHOT 11 & 12)
+    // =========================================================================
+    private fun buildPrefHomeContent(): LinearLayout {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(32), dp(20), dp(32))
+        }
+
+        list.addView(createSubPageHeader("Layar Utama") { showScreen(ScreenState.PREFERENCES) })
+
+        list.addView(createSettingTextRow("Tata letak", layoutMode) {
+            val opts = arrayOf("Mode Dua Lapisan", "Mode Satu Lapisan")
+            AlertDialog.Builder(this)
+                .setTitle("Tata letak")
+                .setItems(opts) { _, which ->
+                    layoutMode = opts[which]
+                    prefs.edit().putString("layout_mode", layoutMode).apply()
+                    showScreen(ScreenState.PREF_HOME)
+                }.show()
+        })
+
+        list.addView(createSettingTextRow("Ukuran kisi", "$homeCols x $homeRows") {
+            showGridSizeDialog(isHomeGrid = true) { showScreen(ScreenState.PREF_HOME) }
+        })
+
+        list.addView(createSettingTextRow("Ukuran kisi Semua layar aplikasi", "$gridCols x $gridRows") {
+            showGridSizeDialog(isHomeGrid = false) { showScreen(ScreenState.PREF_HOME) }
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Pengguliran tanpa batas layar Semua aplikasi",
+            "Gulir secara terus menerus pada Semua aplikasi",
+            infiniteDrawerScroll
+        ) { checked ->
+            infiniteDrawerScroll = checked
+            prefs.edit().putBoolean("infinite_drawer_scroll", checked).apply()
+        })
+
+        list.addView(createSettingTextRow("Transparansi panel status", "Sesuaikan transparansi panel status.") {
+            showAlphaDialog("Transparansi panel status", statusBarAlpha) { alpha ->
+                statusBarAlpha = alpha
+                prefs.edit().putInt("status_bar_alpha", alpha).apply()
+                window.statusBarColor = Color.argb(statusBarAlpha, 0, 0, 0)
+            }
+        })
+
+        list.addView(createSettingTextRow("Transparansi latar belakang", "Sesuaikan transparansi latar belakang Semua layar aplikasi dan widget.") {
+            showAlphaDialog("Transparansi latar belakang", drawerBgAlpha) { alpha ->
+                drawerBgAlpha = alpha
+                prefs.edit().putInt("drawer_bg_alpha", alpha).apply()
+            }
+        })
+
+        list.addView(createSettingTextRow("Gerakan geser ke bawah", homeSwipeDownAction) {
+            val opts = arrayOf("Buka panel notifikasi", "Cari Cepat", "Tidak ada")
+            AlertDialog.Builder(this)
+                .setTitle("Gerakan geser ke bawah")
+                .setItems(opts) { _, which ->
+                    homeSwipeDownAction = opts[which]
+                    prefs.edit().putString("home_swipe_down", homeSwipeDownAction).apply()
+                    showScreen(ScreenState.PREF_HOME)
+                }.show()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Kunci Layar Utama",
+            "Cegah perubahan acak atau tarik dan lepas tanpa disengaja.",
+            lockHomeScreen
+        ) { checked ->
+            lockHomeScreen = checked
+            prefs.edit().putBoolean("lock_home", checked).apply()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Folder pintar otomatis",
+            "Mengumpulkan aplikasi terkait menjadi satu secara otomatis.",
+            autoSmartFolder
+        ) { checked ->
+            autoSmartFolder = checked
+            prefs.edit().putBoolean("auto_smart_folder", checked).apply()
+            filterAndDisplayApps()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Petunjuk aplikasi baru terinstal",
+            "Petunjuk pop-up ketika aplikasi baru terinstal",
+            newAppHint
+        ) { checked ->
+            newAppHint = checked
+            prefs.edit().putBoolean("new_app_hint", checked).apply()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Wallpaper dapat digulirkan",
+            "Pengguliran wallpaper dengan layar",
+            scrollableWallpaper
+        ) { checked ->
+            scrollableWallpaper = checked
+            prefs.edit().putBoolean("scrollable_wallpaper", checked).apply()
+        })
+
+        list.addView(createSettingTextRow("Mode pengguliran", scrollMode) {
+            val opts = arrayOf("Pengguliran tanpa batas", "Berhenti di ujung halaman")
+            AlertDialog.Builder(this)
+                .setTitle("Mode pengguliran")
+                .setItems(opts) { _, which ->
+                    scrollMode = opts[which]
+                    prefs.edit().putString("scroll_mode", scrollMode).apply()
+                    showScreen(ScreenState.PREF_HOME)
+                }.show()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Efek blur",
+            "Terapkan efek blur di latar belakang",
+            blurEffect
+        ) { checked ->
+            blurEffect = checked
+            prefs.edit().putBoolean("blur_effect", checked).apply()
+        })
+
+        list.addView(createSettingTextRow("Efek gulir", "Ubah efek gulir untuk layar awal dan Semua layar aplikasi.") {
+            val opts = arrayOf("Standar", "Kubus", "Putar", "Kaskade", "Pudar")
+            AlertDialog.Builder(this)
+                .setTitle("Efek gulir")
+                .setItems(opts) { _, which ->
+                    scrollEffect = opts[which]
+                    prefs.edit().putString("scroll_effect", scrollEffect).apply()
+                    Toast.makeText(this, "Efek gulir: $scrollEffect", Toast.LENGTH_SHORT).show()
+                }.show()
+        })
+
+        return list
+    }
+
+    // =========================================================================
+    // 5. SUB-HALAMAN: FOLDER / IKON (PERSIS SCREENSHOT 10)
+    // =========================================================================
+    private fun buildPrefFolderIconContent(): LinearLayout {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(32), dp(20), dp(32))
+        }
+
+        list.addView(createSubPageHeader("Folder / Ikon") { showScreen(ScreenState.PREFERENCES) })
+
+        list.addView(createSettingTextRow("Gaya folder", folderStyle) {
+            val opts = arrayOf("Layar penuh", "Pop-up")
+            AlertDialog.Builder(this).setTitle("Gaya folder").setItems(opts) { _, w ->
+                folderStyle = opts[w]
+                prefs.edit().putString("folder_style", folderStyle).apply()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Buka animasi folder", folderAnim) {
+            val opts = arrayOf("Cepat", "Normal", "Lambat", "Mati")
+            AlertDialog.Builder(this).setTitle("Buka animasi folder").setItems(opts) { _, w ->
+                folderAnim = opts[w]
+                prefs.edit().putString("folder_anim", folderAnim).apply()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Tema folder", folderTheme) {
+            val opts = arrayOf("Kotak (2x2)", "Kisi (3x3)", "Lingkaran")
+            AlertDialog.Builder(this).setTitle("Tema folder").setItems(opts) { _, w ->
+                folderTheme = opts[w]
+                prefs.edit().putString("folder_theme", folderTheme).apply()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Pilih font", fontFamilyName) {
+            val opts = arrayOf("Default sistem", "Sans Serif", "Serif", "Monospace")
+            AlertDialog.Builder(this).setTitle("Pilih font").setItems(opts) { _, w ->
+                fontFamilyName = opts[w]
+                prefs.edit().putString("font_family", fontFamilyName).apply()
+                refreshDock()
+                filterAndDisplayApps()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Ukuran font", String.format("%.2f", fontScale)) {
+            val labels = arrayOf("0.75", "0.85", "1.00", "1.15")
+            val vals = floatArrayOf(0.75f, 0.85f, 1.00f, 1.15f)
+            AlertDialog.Builder(this).setTitle("Ukuran font").setItems(labels) { _, w ->
+                fontScale = vals[w]
+                prefs.edit().putFloat("font_scale", fontScale).apply()
+                refreshDock()
+                filterAndDisplayApps()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Warna label ikon", iconLabelColorName) {
+            val opts = arrayOf("Sesuaikan warna teks ikon.", "Hitam", "Biru ZenUI", "Kuning")
+            AlertDialog.Builder(this).setTitle("Warna label ikon").setItems(opts) { _, w ->
+                iconLabelColorName = opts[w]
+                prefs.edit().putString("icon_label_color", iconLabelColorName).apply()
+                refreshDock()
+                filterAndDisplayApps()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingTextRow("Ukuran ikon", "${(iconScale * 100).toInt()}%") {
+            val labels = arrayOf("85%", "100%", "115%", "125%")
+            val vals = floatArrayOf(0.85f, 1.00f, 1.15f, 1.25f)
+            AlertDialog.Builder(this).setTitle("Ukuran ikon").setItems(labels) { _, w ->
+                iconScale = vals[w]
+                prefs.edit().putFloat("icon_scale", iconScale).apply()
+                filterAndDisplayApps()
+                showScreen(ScreenState.PREF_FOLDER_ICON)
+            }.show()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Bingkai ikon",
+            "Beri bingkai semua ikon aplikasi pada Layar utama dan layar Semua Aplikasi untuk konsistensi visual yang lebih baik",
+            iconFrameEnabled
+        ) { checked ->
+            iconFrameEnabled = checked
+            prefs.edit().putBoolean("icon_frame_enabled", checked).apply()
+            refreshDock()
+            filterAndDisplayApps()
+        })
+
+        return list
+    }
+
+    // =========================================================================
+    // 6. SUB-HALAMAN: JUMLAH LENCANA BELUM DIBACA (PERSIS SCREENSHOT 9)
+    // =========================================================================
+    private fun buildPrefBadgesContent(): LinearLayout {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(32), dp(20), dp(32))
+        }
+
+        list.addView(createSubPageHeader("Jumlah lencana belum dibaca") { showScreen(ScreenState.PREFERENCES) })
+
+        list.addView(createBlueCategoryHeader("Aktifkan fungsi aplikasi lencana"))
+
+        list.addView(createSettingSwitchRow(
+            "Ikon aplikasi lencana",
+            "Aktifkan fungsi ini untuk mendapatkan notifikasi jumlah pesan yang belum dibaca.",
+            badgesEnabled
+        ) { checked ->
+            badgesEnabled = checked
+            prefs.edit().putBoolean("badges_enabled", checked).apply()
+            if (checked) {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+            refreshDock()
+            filterAndDisplayApps()
+        })
+
+        list.addView(createBlueCategoryHeader("Daftar aplikasi"))
+
+        if (!prefs.contains("allowed_badge_pkgs")) {
+            allowedBadgePackages = allApps.filter { app ->
+                val lower = app.packageName.lowercase()
+                !(lower.contains("dialer") || lower.contains("telecom") || lower.contains("phone"))
+            }.map { it.packageName }.toMutableSet()
+            prefs.edit().putStringSet("allowed_badge_pkgs", allowedBadgePackages).apply()
+        }
+
+        val sortedForBadge = allApps.sortedBy { it.label.lowercase() }
+        for (app in sortedForBadge) {
+            val isDialer = app.packageName.lowercase().let {
+                it.contains("dialer") || it.contains("telecom") || it.contains("phone")
+            }
+            val sub = if (isDialer) "Diperlukan izin untuk mengakses jumlah panggilan tak terjawab" else null
+            val checked = allowedBadgePackages.contains(app.packageName)
+
+            list.addView(createAppBadgeRow(app, sub, checked) { isChecked ->
+                if (isChecked) allowedBadgePackages.add(app.packageName)
+                else allowedBadgePackages.remove(app.packageName)
+                prefs.edit().putStringSet("allowed_badge_pkgs", allowedBadgePackages).apply()
+                refreshDock()
+                filterAndDisplayApps()
+            })
+        }
+
+        return list
+    }
+
+    // =========================================================================
+    // 7. SUB-HALAMAN: PENGATURAN PENCARIAN (PERSIS SCREENSHOT 7 & 8)
+    // =========================================================================
+    private fun buildPrefSearchContent(): LinearLayout {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(32), dp(20), dp(32))
+        }
+
+        list.addView(createSubPageHeader("Pengaturan pencarian") { showScreen(ScreenState.PREFERENCES) })
+
+        // Bagian 1: Terapkan Cari Cepat
+        list.addView(createBlueCategoryHeader("Terapkan Cari Cepat"))
+
+        list.addView(createSettingCheckBoxRow("Gerakan geser ke bawah", null, quickSearchSwipeDown) { checked ->
+            quickSearchSwipeDown = checked
+            prefs.edit().putBoolean("quick_search_swipe", checked).apply()
+        })
+
+        list.addView(createSettingCheckBoxRow("Tombol pencarian Semua menu aplikasi", null, showDrawerSearchButton) { checked ->
+            showDrawerSearchButton = checked
+            prefs.edit().putBoolean("show_drawer_search_btn", checked).apply()
+            btnSearchTop.visibility = if (checked) View.VISIBLE else View.GONE
+        })
+
+        // Bagian 2: Pilih mesin pencari (Yahoo! & Google)
+        list.addView(createBlueCategoryHeader("Pilih mesin pencari"))
+
+        list.addView(createSearchEngineRow(
+            badgeText = "Y",
+            badgeColor = "#6001D2",
+            title = "Yahoo!",
+            selected = (searchEngine == "Yahoo!")
+        ) {
+            searchEngine = "Yahoo!"
+            prefs.edit().putString("search_engine", searchEngine).apply()
+            searchBar.hint = "Cari aplikasi atau web ($searchEngine)..."
+            showScreen(ScreenState.PREF_SEARCH)
+        })
+
+        list.addView(createSearchEngineRow(
+            badgeText = "g",
+            badgeColor = "#1A73E8",
+            title = "Google",
+            selected = (searchEngine == "Google")
+        ) {
+            searchEngine = "Google"
+            prefs.edit().putString("search_engine", searchEngine).apply()
+            searchBar.hint = "Cari aplikasi atau web ($searchEngine)..."
+            showScreen(ScreenState.PREF_SEARCH)
+        })
+
+        // Bagian 3: Pengaturan
+        list.addView(createBlueCategoryHeader("Pengaturan"))
+
+        list.addView(createSettingSwitchRow("Pencarian tren", null, trendingSearch) { checked ->
+            trendingSearch = checked
+            prefs.edit().putBoolean("trending_search", checked).apply()
+        })
+
+        list.addView(createSettingTextRow("Kawasan", searchRegion) {
+            val opts = arrayOf("Gunakan kawasan sistem", "Indonesia", "Global")
+            AlertDialog.Builder(this).setTitle("Kawasan").setItems(opts) { _, w ->
+                searchRegion = opts[w]
+                prefs.edit().putString("search_region", searchRegion).apply()
+                showScreen(ScreenState.PREF_SEARCH)
+            }.show()
+        })
+
+        list.addView(createSettingSwitchRow("Aplikasi yang sering dipakai", null, frequentApps) { checked ->
+            frequentApps = checked
+            prefs.edit().putBoolean("frequent_apps", checked).apply()
+        })
+
+        list.addView(createSettingSwitchRow("Kontak yang sering digunakan", null, frequentContacts) { checked ->
+            frequentContacts = checked
+            prefs.edit().putBoolean("frequent_contacts", checked).apply()
+        })
+
+        // Bagian 4: Hasil pencarian
+        list.addView(createBlueCategoryHeader("Hasil pencarian"))
+
+        list.addView(createSettingSwitchRow("Aplikasi", null, searchResultApps) { checked ->
+            searchResultApps = checked
+            prefs.edit().putBoolean("search_res_apps", checked).apply()
+            filterAndDisplayApps()
+        })
+
+        list.addView(createSettingSwitchRow("Pencarian yang disarankan", null, searchResultSuggestions) { checked ->
+            searchResultSuggestions = checked
+            prefs.edit().putBoolean("search_res_suggestions", checked).apply()
+        })
+
+        list.addView(createSettingSwitchRow("Kontak", null, searchResultContacts) { checked ->
+            searchResultContacts = checked
+            prefs.edit().putBoolean("search_res_contacts", checked).apply()
+        })
+
+        list.addView(createSettingTextRow("Kosongkan riwayat pencarian", null) {
+            AlertDialog.Builder(this)
+                .setTitle("Kosongkan riwayat pencarian")
+                .setMessage("Hapus semua riwayat pencarian tersimpan?")
+                .setPositiveButton("Hapus") { _, _ ->
+                    prefs.edit().remove("search_history").apply()
+                    Toast.makeText(this, "Riwayat pencarian dikosongkan", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Batal", null)
+                .show()
+        })
+
+        return list
+    }
+
+    // =========================================================================
+    // KOMPONEN UI PEMBANTU HALAMAN PENGATURAN ZENUI
+    // =========================================================================
+    private fun createSubPageHeader(title: String, onBack: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(16))
+        }
+        val backBtn = TextView(this).apply {
+            text = "←"
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 24f
+            setPadding(0, 0, dp(16), 0)
+            setOnClickListener { onBack() }
+        }
+        val titleTv = TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#00A8E8"))
+            textSize = 22f
+        }
+        row.addView(backBtn)
+        row.addView(titleTv)
+        return row
+    }
+
+    private fun createBlueCategoryHeader(title: String): TextView {
+        return TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#00A8E8"))
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(16), 0, dp(8))
+        }
+    }
+
+    private fun createMainPrefRow(
         iconSymbol: String,
         title: String,
         hasSwitch: Boolean = false,
@@ -1018,6 +1676,241 @@ class MainActivity : AppCompatActivity() {
         }
 
         return row
+    }
+
+    private fun createSettingTextRow(title: String, subtitle: String?, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(14), 0, dp(14))
+            setOnClickListener { onClick() }
+        }
+        val titleTv = TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 16f
+        }
+        row.addView(titleTv)
+        if (!subtitle.isNullOrEmpty()) {
+            val subTv = TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#757575"))
+                textSize = 13.5f
+                setPadding(0, dp(3), 0, 0)
+            }
+            row.addView(subTv)
+        }
+        return row
+    }
+
+    private fun createSettingCheckBoxRow(
+        title: String,
+        subtitle: String?,
+        checked: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(13), 0, dp(13))
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        }
+        textCol.addView(TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 16f
+        })
+        if (!subtitle.isNullOrEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#757575"))
+                textSize = 13.5f
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+
+        val cb = CheckBox(this).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, isChecked -> onToggle(isChecked) }
+        }
+
+        row.setOnClickListener { cb.isChecked = !cb.isChecked }
+        row.addView(textCol)
+        row.addView(cb)
+        return row
+    }
+
+    private fun createSettingSwitchRow(
+        title: String,
+        subtitle: String?,
+        checked: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(13), 0, dp(13))
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        }
+        textCol.addView(TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 16f
+        })
+        if (!subtitle.isNullOrEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#757575"))
+                textSize = 13.5f
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+
+        val sw = Switch(this).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, isChecked -> onToggle(isChecked) }
+        }
+
+        row.setOnClickListener { sw.isChecked = !sw.isChecked }
+        row.addView(textCol)
+        row.addView(sw)
+        return row
+    }
+
+    private fun createAppBadgeRow(
+        app: AppItem,
+        subtitle: String?,
+        checked: Boolean,
+        onToggle: (Boolean) -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(11), 0, dp(11))
+        }
+
+        val iv = ImageView(this).apply {
+            setImageDrawable(app.icon)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginEnd = dp(14)
+            }
+        }
+
+        val textCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        }
+        textCol.addView(TextView(this).apply {
+            text = app.label
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 15.5f
+        })
+        if (!subtitle.isNullOrEmpty()) {
+            textCol.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#757575"))
+                textSize = 12.5f
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+
+        val cb = CheckBox(this).apply {
+            isChecked = checked
+            setOnCheckedChangeListener { _, isChecked -> onToggle(isChecked) }
+        }
+
+        row.setOnClickListener { cb.isChecked = !cb.isChecked }
+        row.addView(iv)
+        row.addView(textCol)
+        row.addView(cb)
+        return row
+    }
+
+    private fun createSearchEngineRow(
+        badgeText: String,
+        badgeColor: String,
+        title: String,
+        selected: Boolean,
+        onClick: () -> Unit
+    ): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(12))
+            setOnClickListener { onClick() }
+        }
+
+        val logoBox = TextView(this).apply {
+            text = badgeText
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            typeface = Typeface.SERIF
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp(4).toFloat()
+                setColor(Color.parseColor(badgeColor))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).apply {
+                marginEnd = dp(18)
+            }
+        }
+
+        val titleTv = TextView(this).apply {
+            text = title
+            setTextColor(Color.parseColor("#212121"))
+            textSize = 16f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        row.addView(logoBox)
+        row.addView(titleTv)
+
+        if (selected) {
+            val checkCircle = TextView(this).apply {
+                text = "✓"
+                setTextColor(Color.WHITE)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#00A8E8"))
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+            }
+            row.addView(checkCircle)
+        }
+
+        return row
+    }
+
+    private fun showAlphaDialog(title: String, currentAlpha: Int, onSaved: (Int) -> Unit) {
+        val seekBar = SeekBar(this).apply {
+            max = 255
+            progress = currentAlpha
+            setPadding(dp(24), dp(20), dp(24), dp(12))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(seekBar)
+            .setPositiveButton("Simpan") { _, _ ->
+                onSaved(seekBar.progress)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun isDefaultLauncher(): Boolean {
