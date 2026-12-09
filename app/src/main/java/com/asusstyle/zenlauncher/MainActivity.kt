@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
@@ -30,8 +31,12 @@ import android.view.inputmethod.EditorInfo
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import java.util.Locale
 
 data class AppItem(
     val label: String,
@@ -57,6 +62,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabApps: TextView
     private lateinit var tabWidgets: TextView
     private lateinit var dockContainer: LinearLayout
+    private lateinit var drawerTopBar: LinearLayout
+    private lateinit var drawerBottomDot: View
+
+    private var sysTopInset = 0
+    private var sysBottomInset = 0
 
     private var allApps: List<AppItem> = emptyList()
     private var displayedApps: List<AppItem> = emptyList()
@@ -132,6 +142,15 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("zen_launcher_prefs_v2", Context.MODE_PRIVATE)
         loadSettings()
 
+        // Aktifkan tampilan layar penuh (Edge-to-Edge) agar tidak ada kotak hitam di bawah
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.argb(statusBarAlpha, 0, 0, 0)
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+
         rootFrame = FrameLayout(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -152,6 +171,14 @@ class MainActivity : AppCompatActivity() {
         rootFrame.addView(homeView)
         rootFrame.addView(drawerView)
         rootFrame.addView(subPageView)
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            sysTopInset = bars.top
+            sysBottomInset = bars.bottom
+            applySystemBarInsets()
+            insets
+        }
 
         showScreen(ScreenState.HOME)
         setContentView(rootFrame)
@@ -186,6 +213,16 @@ class MainActivity : AppCompatActivity() {
         })
 
         loadInstalledApps()
+    }
+
+    private fun applySystemBarInsets() {
+        dockContainer.setPadding(dp(8), dp(6), dp(8), dp(14) + sysBottomInset)
+        drawerTopBar.setPadding(dp(16), dp(10) + sysTopInset, dp(10), dp(8))
+        (drawerBottomDot.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.bottomMargin = dp(12) + sysBottomInset
+            drawerBottomDot.layoutParams = lp
+        }
+        subPageView.setPadding(0, sysTopInset, 0, sysBottomInset)
     }
 
     override fun onResume() {
@@ -379,7 +416,7 @@ class MainActivity : AppCompatActivity() {
         dockContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(18))
+            setPadding(dp(8), dp(6), dp(8), dp(14) + sysBottomInset)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -418,7 +455,6 @@ class MainActivity : AppCompatActivity() {
         dockContainer.addView(createDockAppSlot("Kamera", cameraPkg))
     }
 
-    // Tombol 6 Titik Putih (2 Baris x 3 Kolom) persis seperti ASUS ZenUI Launcher
     private fun createCenterSixDotsButton(): View {
         val wrapper = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(76), 1f)
@@ -570,10 +606,10 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        val topBar = LinearLayout(this).apply {
+        drawerTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(28), dp(10), dp(8))
+            setPadding(dp(16), dp(24) + sysTopInset, dp(10), dp(8))
         }
 
         tabApps = TextView(this).apply {
@@ -642,13 +678,13 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showDrawerOverflowMenu(it) }
         }
 
-        topBar.addView(tabApps)
-        topBar.addView(tabWidgets)
-        topBar.addView(spacer)
-        topBar.addView(btnSearchTop)
-        topBar.addView(btnSmartGroup)
-        topBar.addView(btnMenu)
-        container.addView(topBar)
+        drawerTopBar.addView(tabApps)
+        drawerTopBar.addView(tabWidgets)
+        drawerTopBar.addView(spacer)
+        drawerTopBar.addView(btnSearchTop)
+        drawerTopBar.addView(btnSmartGroup)
+        drawerTopBar.addView(btnMenu)
+        container.addView(drawerTopBar)
 
         searchBar = EditText(this).apply {
             hint = "Cari aplikasi atau web ($searchEngine)..."
@@ -657,7 +693,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.argb(160, 25, 25, 25))
             setPadding(dp(16), dp(10), dp(16), dp(10))
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            singleLine = true
+            setSingleLine(true)
             visibility = View.GONE
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH) {
@@ -716,11 +752,11 @@ class MainActivity : AppCompatActivity() {
         }
         container.addView(widgetListView)
 
-        val bottomDot = View(this).apply {
+        drawerBottomDot = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(6)
-                bottomMargin = dp(16)
+                bottomMargin = dp(12) + sysBottomInset
             }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -728,7 +764,7 @@ class MainActivity : AppCompatActivity() {
                 setStroke(dp(2), Color.WHITE)
             }
         }
-        container.addView(bottomDot)
+        container.addView(drawerBottomDot)
 
         return container
     }
@@ -1114,12 +1150,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 3. HALAMAN UTAMA PREFERENSI (PERSIS SCREENSHOT 1)
+    // 3. HALAMAN UTAMA PREFERENSI
     // =========================================================================
     private fun buildPreferencesMainContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(36), dp(20), dp(28))
+            setPadding(dp(20), dp(24), dp(20), dp(28))
         }
 
         val header = TextView(this).apply {
@@ -1190,12 +1226,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 4. SUB-HALAMAN: LAYAR UTAMA (PERSIS SCREENSHOT 11 & 12)
+    // 4. SUB-HALAMAN: LAYAR UTAMA
     // =========================================================================
     private fun buildPrefHomeContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(32), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(32))
         }
 
         list.addView(createSubPageHeader("Layar Utama") { showScreen(ScreenState.PREFERENCES) })
@@ -1326,12 +1362,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 5. SUB-HALAMAN: FOLDER / IKON (PERSIS SCREENSHOT 10)
+    // 5. SUB-HALAMAN: FOLDER / IKON
     // =========================================================================
     private fun buildPrefFolderIconContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(32), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(32))
         }
 
         list.addView(createSubPageHeader("Folder / Ikon") { showScreen(ScreenState.PREFERENCES) })
@@ -1374,7 +1410,7 @@ class MainActivity : AppCompatActivity() {
             }.show()
         })
 
-        list.addView(createSettingTextRow("Ukuran font", String.format("%.2f", fontScale)) {
+        list.addView(createSettingTextRow("Ukuran font", String.format(Locale.US, "%.2f", fontScale)) {
             val labels = arrayOf("0.75", "0.85", "1.00", "1.15")
             val vals = floatArrayOf(0.75f, 0.85f, 1.00f, 1.15f)
             AlertDialog.Builder(this).setTitle("Ukuran font").setItems(labels) { _, w ->
@@ -1423,12 +1459,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 6. SUB-HALAMAN: JUMLAH LENCANA BELUM DIBACA (PERSIS SCREENSHOT 9)
+    // 6. SUB-HALAMAN: JUMLAH LENCANA BELUM DIBACA
     // =========================================================================
     private fun buildPrefBadgesContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(32), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(32))
         }
 
         list.addView(createSubPageHeader("Jumlah lencana belum dibaca") { showScreen(ScreenState.PREFERENCES) })
@@ -1480,17 +1516,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 7. SUB-HALAMAN: PENGATURAN PENCARIAN (PERSIS SCREENSHOT 7 & 8)
+    // 7. SUB-HALAMAN: PENGATURAN PENCARIAN
     // =========================================================================
     private fun buildPrefSearchContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(32), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(32))
         }
 
         list.addView(createSubPageHeader("Pengaturan pencarian") { showScreen(ScreenState.PREFERENCES) })
 
-        // Bagian 1: Terapkan Cari Cepat
         list.addView(createBlueCategoryHeader("Terapkan Cari Cepat"))
 
         list.addView(createSettingCheckBoxRow("Gerakan geser ke bawah", null, quickSearchSwipeDown) { checked ->
@@ -1504,7 +1539,6 @@ class MainActivity : AppCompatActivity() {
             btnSearchTop.visibility = if (checked) View.VISIBLE else View.GONE
         })
 
-        // Bagian 2: Pilih mesin pencari (Yahoo! & Google)
         list.addView(createBlueCategoryHeader("Pilih mesin pencari"))
 
         list.addView(createSearchEngineRow(
@@ -1531,7 +1565,6 @@ class MainActivity : AppCompatActivity() {
             showScreen(ScreenState.PREF_SEARCH)
         })
 
-        // Bagian 3: Pengaturan
         list.addView(createBlueCategoryHeader("Pengaturan"))
 
         list.addView(createSettingSwitchRow("Pencarian tren", null, trendingSearch) { checked ->
@@ -1558,7 +1591,6 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putBoolean("frequent_contacts", checked).apply()
         })
 
-        // Bagian 4: Hasil pencarian
         list.addView(createBlueCategoryHeader("Hasil pencarian"))
 
         list.addView(createSettingSwitchRow("Aplikasi", null, searchResultApps) { checked ->
