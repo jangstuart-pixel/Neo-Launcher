@@ -48,6 +48,10 @@ data class AppItem(
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val CENTER_DRAWER_TOKEN = "__CENTER_6_DOTS__"
+    }
+
     private lateinit var prefs: SharedPreferences
     private lateinit var rootFrame: FrameLayout
     private lateinit var homeView: LinearLayout
@@ -71,12 +75,14 @@ class MainActivity : AppCompatActivity() {
     private var allApps: List<AppItem> = emptyList()
     private var displayedApps: List<AppItem> = emptyList()
 
-    // Pengaturan Layar Utama & Laci
+    // Pengaturan Layar Utama & Hotseat (Distributed Alignment)
     private var layoutMode = "Mode Dua Lapisan"
     private var homeCols = 4
     private var homeRows = 5
     private var gridCols = 5
     private var gridRows = 5
+    private var distributedHotseat = true
+    private var hotseatPackages = mutableListOf<String>()
     private var infiniteDrawerScroll = true
     private var statusBarAlpha = 0
     private var drawerBgAlpha = 120
@@ -137,13 +143,19 @@ class MainActivity : AppCompatActivity() {
         "5 x 5" to (5 to 5)
     )
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs = getSharedPreferences("zen_launcher_prefs_v2", Context.MODE_PRIVATE)
+        prefs = getSharedPreferences("zen_launcher_prefs_v3", Context.MODE_PRIVATE)
         loadSettings()
 
-        // Aktifkan tampilan layar penuh (Edge-to-Edge) agar tidak ada kotak hitam di bawah
+        // Layar penuh edge-to-edge dari Android 8 (API 26) sampai Android 16 (API 36)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        )
         window.statusBarColor = Color.argb(statusBarAlpha, 0, 0, 0)
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -216,7 +228,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySystemBarInsets() {
-        dockContainer.setPadding(dp(8), dp(6), dp(8), dp(14) + sysBottomInset)
+        dockContainer.setPadding(dp(8), dp(6), dp(8), dp(12) + sysBottomInset)
         drawerTopBar.setPadding(dp(16), dp(10) + sysTopInset, dp(10), dp(8))
         (drawerBottomDot.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
             lp.bottomMargin = dp(12) + sysBottomInset
@@ -266,12 +278,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun loadSettings() {
         layoutMode = prefs.getString("layout_mode", "Mode Dua Lapisan") ?: "Mode Dua Lapisan"
         homeCols = prefs.getInt("home_cols", 4)
         homeRows = prefs.getInt("home_rows", 5)
         gridCols = prefs.getInt("grid_cols", 5)
         gridRows = prefs.getInt("grid_rows", 5)
+        distributedHotseat = prefs.getBoolean("distributed_hotseat", true)
+
+        val savedHotseat = prefs.getString("hotseat_list", null)
+        if (!savedHotseat.isNullOrEmpty()) {
+            hotseatPackages = savedHotseat.split("|").filter { it.isNotBlank() }.toMutableList()
+        } else {
+            initDefaultHotseat()
+        }
+
         infiniteDrawerScroll = prefs.getBoolean("infinite_drawer_scroll", true)
         statusBarAlpha = prefs.getInt("status_bar_alpha", 0)
         drawerBgAlpha = prefs.getInt("drawer_bg_alpha", 120)
@@ -316,6 +338,21 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.argb(statusBarAlpha, 0, 0, 0)
     }
 
+    private fun initDefaultHotseat() {
+        val dialerPkg = resolveDefaultApp(Intent(Intent.ACTION_DIAL)) ?: "com.android.dialer"
+        val smsPkg = resolveDefaultApp(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)) ?: "com.android.mms"
+        val cameraPkg = resolveDefaultApp(Intent(MediaStore.ACTION_IMAGE_CAPTURE)) ?: "com.android.camera"
+        val waPkg = if (isPackageInstalled("com.whatsapp")) "com.whatsapp"
+        else (resolveDefaultApp(Intent(Intent.ACTION_VIEW, Uri.parse("https://"))) ?: "com.android.chrome")
+
+        hotseatPackages = mutableListOf(dialerPkg, smsPkg, waPkg, cameraPkg)
+        saveHotseat()
+    }
+
+    private fun saveHotseat() {
+        prefs.edit().putString("hotseat_list", hotseatPackages.joinToString("|")).apply()
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun resolveLabelColor(): Int {
@@ -346,7 +383,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 1. LAYAR UTAMA (HOME SCREEN) + TOMBOL 6 TITIK TENGAH (:::)
+    // 1. LAYAR UTAMA + DISTRIBUTED ALIGNMENT OF HOT SEATS (:::)
     // =========================================================================
     @SuppressLint("ClickableViewAccessibility")
     private fun buildHomeScreen(): LinearLayout {
@@ -416,7 +453,7 @@ class MainActivity : AppCompatActivity() {
         dockContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(6), dp(8), dp(14) + sysBottomInset)
+            setPadding(dp(8), dp(6), dp(8), dp(12) + sysBottomInset)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -439,27 +476,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Perataan terdistribusi pada hotseat (Distributed alignment of hot seats)
     private fun refreshDock() {
         dockContainer.removeAllViews()
 
-        val dialerPkg = resolveDefaultApp(Intent(Intent.ACTION_DIAL))
-        val smsPkg = resolveDefaultApp(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING))
-        val cameraPkg = resolveDefaultApp(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
-        val waPkg = if (isPackageInstalled("com.whatsapp")) "com.whatsapp"
-        else resolveDefaultApp(Intent(Intent.ACTION_VIEW, Uri.parse("https://")))
+        val validApps = hotseatPackages.filter { isPackageInstalled(it) }.toMutableList()
+        if (validApps.isEmpty() && allApps.isNotEmpty()) {
+            validApps.addAll(allApps.take(4).map { it.packageName })
+        }
 
-        dockContainer.addView(createDockAppSlot("Telepon", dialerPkg))
-        dockContainer.addView(createDockAppSlot("Message", smsPkg))
-        dockContainer.addView(createCenterSixDotsButton())
-        dockContainer.addView(createDockAppSlot("WhatsApp", waPkg))
-        dockContainer.addView(createDockAppSlot("Kamera", cameraPkg))
+        val composedSlots = mutableListOf<String>()
+        val midIndex = validApps.size / 2
+        validApps.forEachIndexed { idx, pkg ->
+            if (idx == midIndex) composedSlots.add(CENTER_DRAWER_TOKEN)
+            composedSlots.add(pkg)
+        }
+        if (validApps.isEmpty()) composedSlots.add(CENTER_DRAWER_TOKEN)
+
+        dockContainer.gravity = if (distributedHotseat) Gravity.CENTER else Gravity.START or Gravity.CENTER_VERTICAL
+
+        composedSlots.forEach { token ->
+            if (token == CENTER_DRAWER_TOKEN) {
+                dockContainer.addView(createCenterSixDotsButton(useEqualWeight = distributedHotseat))
+            } else {
+                val hotseatIdx = validApps.indexOf(token)
+                dockContainer.addView(createDockAppSlot(token, hotseatIdx, useEqualWeight = distributedHotseat))
+            }
+        }
     }
 
-    private fun createCenterSixDotsButton(): View {
+    private fun createCenterSixDotsButton(useEqualWeight: Boolean): View {
         val wrapper = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(76), 1f)
+            layoutParams = if (useEqualWeight) {
+                LinearLayout.LayoutParams(0, dp(76), 1f)
+            } else {
+                LinearLayout.LayoutParams(dp(68), dp(76))
+            }
             setOnClickListener {
                 showScreen(ScreenState.DRAWER)
+            }
+            setOnLongClickListener {
+                showHotseatManageDialog(-1)
+                true
             }
         }
 
@@ -494,11 +552,15 @@ class MainActivity : AppCompatActivity() {
         return wrapper
     }
 
-    private fun createDockAppSlot(fallbackLabel: String, pkgName: String?): View {
+    private fun createDockAppSlot(pkgName: String, hotseatIndex: Int, useEqualWeight: Boolean): View {
         val itemLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = if (useEqualWeight) {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            } else {
+                LinearLayout.LayoutParams(dp(68), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
         }
 
         val iconFrame = FrameLayout(this).apply {
@@ -524,23 +586,19 @@ class MainActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
-        var appLabel = fallbackLabel
-        if (pkgName != null) {
-            try {
-                val appInfo = packageManager.getApplicationInfo(pkgName, 0)
-                iconView.setImageDrawable(packageManager.getApplicationIcon(appInfo))
-                appLabel = packageManager.getApplicationLabel(appInfo).toString()
-            } catch (_: Exception) {
-                iconView.setImageResource(android.R.drawable.sym_def_app_icon)
-            }
-        } else {
+        var appLabel = pkgName
+        try {
+            val appInfo = packageManager.getApplicationInfo(pkgName, 0)
+            iconView.setImageDrawable(packageManager.getApplicationIcon(appInfo))
+            appLabel = packageManager.getApplicationLabel(appInfo).toString()
+        } catch (_: Exception) {
             iconView.setImageResource(android.R.drawable.sym_def_app_icon)
         }
 
         iconHolder.addView(iconView)
         iconFrame.addView(iconHolder)
 
-        val badgeCount = if (pkgName != null && isBadgeAllowedForPackage(pkgName)) {
+        val badgeCount = if (isBadgeAllowedForPackage(pkgName)) {
             BadgeNotificationService.badgeCounts[pkgName] ?: 0
         } else 0
 
@@ -585,12 +643,82 @@ class MainActivity : AppCompatActivity() {
         itemLayout.addView(labelTv)
 
         itemLayout.setOnClickListener {
-            if (pkgName != null) {
-                packageManager.getLaunchIntentForPackage(pkgName)?.let { startActivity(it) }
+            packageManager.getLaunchIntentForPackage(pkgName)?.let { startActivity(it) }
+        }
+
+        itemLayout.setOnLongClickListener {
+            if (!lockHomeScreen) {
+                showHotseatManageDialog(hotseatIndex)
+            } else {
+                Toast.makeText(this, "Layar Utama dikunci", Toast.LENGTH_SHORT).show()
             }
+            true
         }
 
         return itemLayout
+    }
+
+    private fun showHotseatManageDialog(slotIndex: Int) {
+        val actions = if (slotIndex >= 0) {
+            arrayOf("Ganti aplikasi di slot ini", "Tambah aplikasi ke dock", "Hapus dari dock", "Reset default dock")
+        } else {
+            arrayOf("Tambah aplikasi ke dock", "Reset default dock")
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Pengaturan Hotseat (Dock)")
+            .setItems(actions) { _, which ->
+                if (slotIndex >= 0) {
+                    when (which) {
+                        0 -> pickAppForHotseat(replaceIndex = slotIndex)
+                        1 -> pickAppForHotseat(replaceIndex = -1)
+                        2 -> {
+                            if (hotseatPackages.size > 2 && slotIndex < hotseatPackages.size) {
+                                hotseatPackages.removeAt(slotIndex)
+                                saveHotseat()
+                                refreshDock()
+                            } else {
+                                Toast.makeText(this, "Minimal 2 ikon aplikasi di dock", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        3 -> {
+                            initDefaultHotseat()
+                            refreshDock()
+                        }
+                    }
+                } else {
+                    when (which) {
+                        0 -> pickAppForHotseat(replaceIndex = -1)
+                        1 -> {
+                            initDefaultHotseat()
+                            refreshDock()
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun pickAppForHotseat(replaceIndex: Int) {
+        if (replaceIndex < 0 && hotseatPackages.size >= 6) {
+            Toast.makeText(this, "Maksimal 6 ikon aplikasi di hotseat", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val sorted = allApps.sortedBy { it.label.lowercase() }
+        val names = sorted.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pilih aplikasi untuk hotseat")
+            .setItems(names) { _, which ->
+                val chosenPkg = sorted[which].packageName
+                if (replaceIndex in hotseatPackages.indices) {
+                    hotseatPackages[replaceIndex] = chosenPkg
+                } else {
+                    hotseatPackages.add(chosenPkg)
+                }
+                saveHotseat()
+                refreshDock()
+            }
+            .show()
     }
 
     // =========================================================================
@@ -956,7 +1084,7 @@ class MainActivity : AppCompatActivity() {
                 "Aplikasi Disembunyikan: $hiddenCount\n" +
                 "Ukuran Kisi Beranda: $homeCols x $homeRows\n" +
                 "Ukuran Kisi Semua Aplikasi: $gridCols x $gridRows\n" +
-                "Mesin Pencari Aktif: $searchEngine"
+                "Hotseat Terdistribusi: ${if (distributedHotseat) "Aktif" else "Nonaktif"}"
             )
             .setPositiveButton("Pengaturan Sistem") { _, _ ->
                 startActivity(Intent(Settings.ACTION_SETTINGS))
@@ -1191,7 +1319,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         list.addView(createMainPrefRow("↻", "Periksa update") {
-            Toast.makeText(this, "Peluncur ZenUI v2.0 (Android 8–16) sudah versi terbaru", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Peluncur ZenUI v3.0 (Android 8–16) sudah versi terbaru", Toast.LENGTH_SHORT).show()
         })
 
         list.addView(createMainPrefRow("👍", "Dukung kami") {
@@ -1207,8 +1335,8 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Tanggapan dan Bantuan")
                 .setMessage(
                     "• Tekan tombol 6 titik putih (:::) di tengah bawah layar utama untuk masuk ke laci aplikasi.\n" +
-                    "• Usap ke bawah di layar utama untuk membuka panel notifikasi atau Cari Cepat.\n" +
-                    "• Masuk ke Preferensi untuk mengatur kisi, bingkai ikon, lencana belum dibaca, dan mesin pencari Yahoo!/Google."
+                    "• Tekan lama ikon di dock bawah untuk menambah, mengganti, atau menghapus slot hotseat.\n" +
+                    "• Masuk ke Preferensi untuk mengatur kisi, bingkai ikon, lencana belum dibaca, dan mesin pencari."
                 )
                 .setPositiveButton("Mengerti", null)
                 .show()
@@ -1217,7 +1345,7 @@ class MainActivity : AppCompatActivity() {
         list.addView(createMainPrefRow("i", "Tentang") {
             AlertDialog.Builder(this)
                 .setTitle("Tentang Peluncur ZenUI")
-                .setMessage("Peluncur gaya ASUS ZenUI\nVersi: 2.0-ZenUI\nKompatibilitas: Android 8.0 (API 26) – Android 16 (API 36)")
+                .setMessage("Peluncur gaya ASUS ZenUI\nVersi: 3.0-ZenUI\nFitur: Distributed Hotseat & Edge-to-Edge\nKompatibilitas: Android 8.0 – Android 16")
                 .setPositiveButton("OK", null)
                 .show()
         })
@@ -1226,8 +1354,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // 4. SUB-HALAMAN: LAYAR UTAMA
+    // 4. SUB-HALAMAN: LAYAR UTAMA (+ PERATAAN TERDISTRIBUSI HOTSEAT)
     // =========================================================================
+    @Suppress("DEPRECATION")
     private fun buildPrefHomeContent(): LinearLayout {
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1245,6 +1374,20 @@ class MainActivity : AppCompatActivity() {
                     prefs.edit().putString("layout_mode", layoutMode).apply()
                     showScreen(ScreenState.PREF_HOME)
                 }.show()
+        })
+
+        list.addView(createSettingCheckBoxRow(
+            "Perataan terdistribusi hotseat",
+            "Sejajarkan dan sebarkan ikon dock bawah secara merata di sekitar tombol tengah",
+            distributedHotseat
+        ) { checked ->
+            distributedHotseat = checked
+            prefs.edit().putBoolean("distributed_hotseat", checked).apply()
+            refreshDock()
+        })
+
+        list.addView(createSettingTextRow("Atur ikon hotseat", "${hotseatPackages.size} aplikasi terpasang di dock") {
+            showHotseatManageDialog(-1)
         })
 
         list.addView(createSettingTextRow("Ukuran kisi", "$homeCols x $homeRows") {
@@ -1957,6 +2100,7 @@ class MainActivity : AppCompatActivity() {
         return if (pkg != null && pkg != "android" && pkg != packageName) pkg else null
     }
 
+    @Suppress("DEPRECATION")
     private fun isPackageInstalled(pkg: String): Boolean {
         return try {
             packageManager.getPackageInfo(pkg, 0)
